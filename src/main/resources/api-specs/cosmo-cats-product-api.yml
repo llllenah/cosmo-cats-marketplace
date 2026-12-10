@@ -1,100 +1,996 @@
 openapi: 3.0.3
 info:
-  title: Cosmo Cats Product API
+  title: Cosmo Cats Intergalactic Marketplace API
+  description: |
+    CRUD API for products of the Cosmo Cats marketplace, prices in other currencies,
+    orders, reports and endpoints behind feature toggles.
+    All errors follow RFC 9457 (Problem Details for HTTP APIs) and are returned
+    with the `application/problem+json` media type.
+
+    Every `/api` request must be authenticated, either with an OAuth 2.0 access token
+    (`Authorization: Bearer <JWT>`) or with an API key (`X-API-Key`). Sending both is rejected.
+    Roles: `ADMIN` changes the catalog and sees every order, a cosmo cat (a token with the `email`
+    of the cat) places and reads only its own orders, `COMMITTEE` and `ADMIN` read the reports.
+    Pages outside `/api` are for people and use OAuth 2.0 login with GitHub.
   version: 1.0.0
+servers:
+  - url: http://localhost:8080
+    description: Local environment
+security:
+  - bearerAuth: []
+  - apiKeyAuth: []
+tags:
+  - name: Account
+    description: Pages for people logged in with GitHub
+  - name: Products
+    description: Operations with marketplace products
+  - name: Orders
+    description: Checkout of carts. An order is found by its cart id (natural id of the order).
+  - name: Reports
+    description: Reports for the Intergalactic committee
+  - name: Feature toggled
+    description: |
+      Endpoints behind feature toggles (`feature.<key>.enabled` in the configuration).
+      When the feature is switched off they answer 404 with the `feature-not-available` problem type.
 
 paths:
-  /products/getAll:
+  /api/v1/products:
     get:
-      summary: Get all products
+      tags: [Products]
+      operationId: getProducts
+      summary: Get a page of products
+      description: |
+        Products are sorted by name, then by id. Pagination is token based (keyset):
+        request the first page without pageToken, then pass nextPageToken from the
+        response to get the following page. The token is opaque, clients must not parse it.
+        Unlike offset pagination, inserts and deletes between requests do not shift pages.
+        An empty catalog returns 200 with empty content.
       parameters:
-        - name: page
+        - name: pageSize
           in: query
+          description: Number of products per page.
+          required: false
           schema:
             type: integer
-        - name: size
+            format: int32
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: pageToken
           in: query
+          description: Token from nextPageToken of the previous response. Omit it for the first page.
+          required: false
           schema:
-            type: integer
+            type: string
+            maxLength: 512
       responses:
         '200':
-          description: OK
+          description: Page of products
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductPage'
+        '400':
+          description: Invalid pageSize or pageToken
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ValidationProblemDetail'
+              examples:
+                invalidPageSize:
+                  summary: pageSize out of range
+                  value:
+                    type: https://cosmo-cats.market/errors/validation
+                    title: Validation failed
+                    status: 400
+                    detail: Field 'pageSize' must be less than or equal to 100.
+                    instance: /api/v1/products
+                    errors:
+                      - field: pageSize
+                        message: must be less than or equal to 100
+                invalidPageToken:
+                  summary: pageToken cannot be decoded
+                  value:
+                    type: https://cosmo-cats.market/errors/invalid-page-token
+                    title: Invalid page token
+                    status: 400
+                    detail: Page token is invalid. Request the first page without pageToken.
+                    instance: /api/v1/products
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthenticationUnavailable'
+    post:
+      tags: [Products]
+      operationId: createProduct
+      summary: Create a product
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductRequest'
+      responses:
+        '201':
+          description: Product created
+          headers:
+            Location:
+              description: URL of the created product
+              schema:
+                type: string
+                format: uri
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthenticationUnavailable'
+
+  /api/v1/products/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Product id
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Products]
+      operationId: getProductById
+      summary: Get a product by id
+      responses:
+        '200':
+          description: Product found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthenticationUnavailable'
+    put:
+      tags: [Products]
+      operationId: updateProduct
+      summary: Fully update a product
+      description: Replaces all editable fields of the product. The id cannot be changed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductRequest'
+      responses:
+        '200':
+          description: Product updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthenticationUnavailable'
+    delete:
+      tags: [Products]
+      operationId: deleteProduct
+      summary: Delete a product
+      responses:
+        '204':
+          description: Product deleted
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The product is part of existing orders, orders keep the products they contain
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+              example:
+                type: https://cosmo-cats.market/errors/product-in-use
+                title: Product is used in orders
+                status: 409
+                detail: Product 'aaaaaaaa-0000-0000-0000-000000000001' is part of existing orders and cannot be deleted.
+                instance: /api/v1/products/aaaaaaaa-0000-0000-0000-000000000001
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthenticationUnavailable'
+
+  /api/v1/products/{id}/price:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Product id
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Products]
+      operationId: getProductPrice
+      summary: Get the product price in another currency
+      description: |
+        Converts the product price from USD with the rate from the external exchange rate service.
+        The converted price is rounded to 2 decimal places (half-even).
+        For USD the service is not called and the rate is 1.
+      parameters:
+        - name: currency
+          in: query
+          required: true
+          description: ISO 4217 currency code in upper case.
+          schema:
+            type: string
+            pattern: '^[A-Z]{3}$'
+            example: EUR
+      responses:
+        '200':
+          description: Converted price
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductPrice'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/CurrencyNotSupported'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ExchangeRateUnavailable'
+
+  /api/v1/cosmo-cats:
+    get:
+      tags: [Feature toggled]
+      operationId: getCosmoCats
+      summary: Get all cosmo cats
+      description: Available only when `feature.cosmoCats.enabled` is true (on by default).
+      responses:
+        '200':
+          description: Cosmo cats sorted by name
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/Product'
+                  $ref: '#/components/schemas/CosmoCat'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/FeatureNotAvailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthenticationUnavailable'
 
-  /products/get/{id}:
+  /api/v1/kitty-products:
     get:
-      summary: Get product
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
+      tags: [Feature toggled]
+      operationId: getKittyProducts
+      summary: Get products picked for kittens
+      description: |
+        Products of the category from `application.kitty-products.category-id`, sorted by name.
+        Available only when `feature.kittyProducts.enabled` is true (off by default).
       responses:
         '200':
-          description: OK
+          description: Products for kittens
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Product'
+                type: array
+                items:
+                  $ref: '#/components/schemas/ProductResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/FeatureNotAvailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthenticationUnavailable'
 
-  /products/create:
+  /api/v1/orders:
     post:
-      summary: Create product
+      tags: [Orders]
+      operationId: placeOrder
+      summary: Check out a cart
+      description: |
+        Creates an order and takes the ordered quantities from the product stock in one transaction.
+        If one item cannot be ordered, nothing is saved. Unit prices are taken from the catalog.
       requestBody:
+        required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/Product'
+              $ref: '#/components/schemas/PlaceOrderRequest'
+      responses:
+        '201':
+          description: Order placed
+          headers:
+            Location:
+              description: URL of the order
+              schema:
+                type: string
+                format: uri
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/OrderConflict'
+        '422':
+          $ref: '#/components/responses/OrderReferenceNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthenticationUnavailable'
+
+  /api/v1/orders/{cartId}:
+    parameters:
+      - name: cartId
+        in: path
+        required: true
+        description: Id of the checked out cart, the natural id of the order
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Orders]
+      operationId: getOrder
+      summary: Get an order by cart id
       responses:
         '200':
-          description: OK
+          description: The order with its items
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: No order for this cart
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+              example:
+                type: https://cosmo-cats.market/errors/order-not-found
+                title: Order not found
+                status: 404
+                detail: Order for cart 'dddddddd-0000-0000-0000-000000000001' was not found.
+                instance: /api/v1/orders/dddddddd-0000-0000-0000-000000000001
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthenticationUnavailable'
 
-  /products/update:
-    put:
-      summary: Update product
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/Product'
-      responses:
-        '200':
-          description: OK
-
-  /products/delete/{id}:
-    delete:
-      summary: Delete product
+  /api/v1/reports/popular-products:
+    get:
+      tags: [Reports]
+      operationId: getPopularProducts
+      summary: Products that are bought most often
+      description: |
+        Products sorted by the total ordered quantity (then by the number of orders and by name).
+        Cancelled orders are not counted.
       parameters:
-        - name: id
-          in: path
-          required: true
+        - name: limit
+          in: query
+          required: false
+          description: How many products to return
           schema:
             type: integer
+            format: int32
+            minimum: 1
+            maximum: 100
+            default: 10
       responses:
         '200':
-          description: OK
+          description: The most popular products
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PopularProduct'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/AuthenticationUnavailable'
+
+  /account:
+    get:
+      tags: [Account]
+      operationId: getAccount
+      summary: GitHub account of the logged in user
+      description: |
+        Not part of the machine API: it works with the browser session created by the GitHub login.
+        Without a session the browser is redirected to GitHub. With the `no-auth` profile
+        nobody logs in and this page does not exist.
+      security:
+        - gitHubLogin: []
+      responses:
+        '200':
+          description: The logged in GitHub user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '302':
+          description: Not logged in, redirect to the GitHub login (`/oauth2/authorization/github`)
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
 
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        OAuth 2.0 access token (JWT, RS256) of the identity provider. The token must have
+        the `aud` claim `cosmo-cats-marketplace`. Roles come from the `roles` claim,
+        a cosmo cat is recognised by the `email` claim.
+    apiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: Key of a machine client, e.g. the Intergalactic committee that reads the reports.
+    gitHubLogin:
+      type: oauth2
+      description: OAuth 2.0 login with GitHub, the application keeps the user in a session cookie.
+      flows:
+        authorizationCode:
+          authorizationUrl: https://github.com/login/oauth/authorize
+          tokenUrl: https://github.com/login/oauth/access_token
+          scopes:
+            read:user: Read the profile of the user
   schemas:
-    Product:
+    Account:
       type: object
+      required: [login]
       properties:
-        id:
-          type: integer
+        login:
+          type: string
+          example: luna-the-cat
         name:
           type: string
+          nullable: true
+          description: Display name, GitHub users may leave it empty
+          example: Luna
+        avatarUrl:
+          type: string
+          format: uri
+          nullable: true
+          example: https://avatars.githubusercontent.com/u/1?v=4
+
+    ProductRequest:
+      type: object
+      required: [name, price, stockQuantity, categoryId]
+      properties:
+        name:
+          type: string
+          minLength: 3
+          maxLength: 100
+          description: |
+            Product name. Must contain at least one cosmic word (singular or plural):
+            star, galaxy, comet, cosmic, space, planet, moon, nebula, orbit or asteroid.
+          example: Anti-gravity star yarn ball
         description:
           type: string
+          maxLength: 500
+          nullable: true
+          example: Floats in zero gravity and never gets lost under the sofa.
         price:
           type: number
-          format: double
+          description: Price in USD. Greater than 0, at most 2 decimal places.
+          exclusiveMinimum: true
+          minimum: 0
+          multipleOf: 0.01
+          example: 12.50
+        stockQuantity:
+          type: integer
+          format: int32
+          minimum: 0
+          example: 120
+        categoryId:
+          type: string
+          format: uuid
+          description: Id of an existing category.
+          example: 11111111-1111-1111-1111-111111111111
+
+    ProductResponse:
+      type: object
+      required: [id, name, price, stockQuantity, categoryId]
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: aaaaaaaa-0000-0000-0000-000000000001
+        name:
+          type: string
+          example: Anti-gravity star yarn ball
+        description:
+          type: string
+          nullable: true
+          example: Floats in zero gravity and never gets lost under the sofa.
+        price:
+          type: number
+          example: 12.50
+        stockQuantity:
+          type: integer
+          format: int32
+          example: 120
+        categoryId:
+          type: string
+          format: uuid
+          example: 11111111-1111-1111-1111-111111111111
+
+    ProductPage:
+      type: object
+      required: [content, page]
+      properties:
+        content:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProductResponse'
+        page:
+          $ref: '#/components/schemas/PageInfo'
+
+    PageInfo:
+      type: object
+      required: [size, totalElements]
+      properties:
+        size:
+          type: integer
+          format: int32
+          description: Requested page size.
+          example: 20
+        totalElements:
+          type: integer
+          format: int64
+          example: 4
+        nextPageToken:
+          type: string
+          nullable: true
+          description: Token for the next page. Null on the last page.
+          example: YWFhYWFhYWEtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAzOkNvbWV0IHRhaWwgc2NyYXRjaGluZyBwb3N0
+
+    ProductPrice:
+      type: object
+      required: [productId, basePrice, baseCurrency, price, currency, exchangeRate]
+      properties:
+        productId:
+          type: string
+          format: uuid
+          example: aaaaaaaa-0000-0000-0000-000000000001
+        basePrice:
+          type: number
+          description: Catalog price in the base currency.
+          example: 12.50
+        baseCurrency:
+          type: string
+          example: USD
+        price:
+          type: number
+          description: Price in the requested currency, rounded to 2 decimal places.
+          example: 11.52
+        currency:
+          type: string
+          example: EUR
+        exchangeRate:
+          type: number
+          description: Units of the requested currency for 1 unit of the base currency.
+          example: 0.9215
+
+    CosmoCat:
+      type: object
+      required: [id, name, homePlanet]
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: cccccccc-0000-0000-0000-000000000001
+        name:
+          type: string
+          example: Luna
+        homePlanet:
+          type: string
+          example: Moon
+
+    PlaceOrderRequest:
+      type: object
+      required: [cartId, customerId, items]
+      properties:
+        cartId:
+          type: string
+          format: uuid
+          description: Id of the cart. A cart can be checked out only once.
+          example: dddddddd-0000-0000-0000-000000000001
+        customerId:
+          type: string
+          format: uuid
+          description: Id of an existing cosmo cat.
+          example: cccccccc-0000-0000-0000-000000000001
+        items:
+          type: array
+          minItems: 1
+          maxItems: 50
+          description: Each product can be listed only once.
+          items:
+            $ref: '#/components/schemas/OrderItemRequest'
+
+    OrderItemRequest:
+      type: object
+      required: [productId, quantity]
+      properties:
+        productId:
+          type: string
+          format: uuid
+          example: aaaaaaaa-0000-0000-0000-000000000002
         quantity:
           type: integer
-        category:
+          format: int32
+          minimum: 1
+          maximum: 1000
+          example: 2
+
+    OrderResponse:
+      type: object
+      required: [cartId, customerId, status, createdAt, items, totalPrice]
+      properties:
+        cartId:
           type: string
+          format: uuid
+          example: dddddddd-0000-0000-0000-000000000001
+        customerId:
+          type: string
+          format: uuid
+          example: cccccccc-0000-0000-0000-000000000001
+        status:
+          type: string
+          enum: [CREATED, PAID, SHIPPED, DELIVERED, CANCELLED]
+          example: CREATED
+        createdAt:
+          type: string
+          format: date-time
+          example: '2026-11-03T12:00:00Z'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderItemResponse'
+        totalPrice:
+          type: number
+          description: Sum of the item subtotals, calculated and not stored.
+          example: 9.98
+
+    OrderItemResponse:
+      type: object
+      required: [productId, quantity, unitPrice, subtotal]
+      properties:
+        productId:
+          type: string
+          format: uuid
+          example: aaaaaaaa-0000-0000-0000-000000000002
+        quantity:
+          type: integer
+          format: int32
+          example: 2
+        unitPrice:
+          type: number
+          description: Price at the moment of ordering.
+          example: 4.99
+        subtotal:
+          type: number
+          example: 9.98
+
+    PopularProduct:
+      type: object
+      required: [productId, productName, totalQuantity, orderCount]
+      properties:
+        productId:
+          type: string
+          format: uuid
+          example: aaaaaaaa-0000-0000-0000-000000000002
+        productName:
+          type: string
+          example: Galaxy cosmic milk
+        totalQuantity:
+          type: integer
+          format: int64
+          description: Ordered items in total.
+          example: 42
+        orderCount:
+          type: integer
+          format: int64
+          description: Number of orders with this product.
+          example: 17
+
+    ProblemDetail:
+      type: object
+      description: RFC 9457 problem details object.
+      required: [type, title, status, detail, instance]
+      properties:
+        type:
+          type: string
+          format: uri
+          example: https://cosmo-cats.market/errors/validation
+        title:
+          type: string
+          example: Validation failed
+        status:
+          type: integer
+          format: int32
+          example: 400
+        detail:
+          type: string
+          example: Field 'price' must be greater than 0.
+        instance:
+          type: string
+          format: uri-reference
+          example: /api/v1/products
+
+    ValidationProblemDetail:
+      allOf:
+        - $ref: '#/components/schemas/ProblemDetail'
+        - type: object
+          properties:
+            errors:
+              type: array
+              items:
+                $ref: '#/components/schemas/FieldValidationError'
+
+    FieldValidationError:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: string
+          example: price
+        message:
+          type: string
+          example: must be greater than 0
+
+  responses:
+    ValidationError:
+      description: |
+        Request is invalid (body, path or query parameters). A body value of the wrong type,
+        e.g. "categoryId": "abc" or "stockQuantity": 2.7, is reported for its field with
+        the message "has invalid value".
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ValidationProblemDetail'
+          example:
+            type: https://cosmo-cats.market/errors/validation
+            title: Validation failed
+            status: 400
+            detail: Field 'price' must be greater than 0.
+            instance: /api/v1/products
+            errors:
+              - field: price
+                message: must be greater than 0
+    NotFound:
+      description: Product does not exist
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://cosmo-cats.market/errors/product-not-found
+            title: Product not found
+            status: 404
+            detail: Product with id 'aaaaaaaa-0000-0000-0000-000000000099' was not found.
+            instance: /api/v1/products/aaaaaaaa-0000-0000-0000-000000000099
+    Conflict:
+      description: |
+        Product with the same name (ignoring case) already exists in the category,
+        or another request saved conflicting data at the same moment (type data-conflict).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://cosmo-cats.market/errors/product-already-exists
+            title: Product already exists
+            status: 409
+            detail: Product with name 'Galaxy cosmic milk' already exists in this category.
+            instance: /api/v1/products
+    UnprocessableEntity:
+      description: Referenced category does not exist
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://cosmo-cats.market/errors/category-not-found
+            title: Category not found
+            status: 422
+            detail: Category with id '99999999-9999-9999-9999-999999999999' does not exist.
+            instance: /api/v1/products
+    CurrencyNotSupported:
+      description: The exchange rate service does not know the requested currency
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://cosmo-cats.market/errors/currency-not-supported
+            title: Currency not supported
+            status: 422
+            detail: Currency 'XYZ' is not supported by the exchange rate service.
+            instance: /api/v1/products/aaaaaaaa-0000-0000-0000-000000000001/price
+    ExchangeRateUnavailable:
+      description: |
+        The exchange rate service failed, did not answer in time or returned an invalid rate.
+        Details of the failure are logged and never exposed.
+        Like every other operation, this one can also answer 503 with the
+        `authentication-unavailable` type when the access token cannot be checked.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://cosmo-cats.market/errors/exchange-rate-unavailable
+            title: Exchange rate unavailable
+            status: 503
+            detail: Exchange rates are temporarily unavailable. Please try again later.
+            instance: /api/v1/products/aaaaaaaa-0000-0000-0000-000000000001/price
+    FeatureNotAvailable:
+      description: The feature behind this endpoint is switched off in the current environment
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://cosmo-cats.market/errors/feature-not-available
+            title: Feature not available
+            status: 404
+            detail: Feature 'kittyProducts' is not available.
+            instance: /api/v1/kitty-products
+    OrderConflict:
+      description: |
+        The cart is already checked out (order-already-exists), a product does not have enough
+        items in stock (insufficient-stock) or another request changed the same product at the
+        same moment (concurrent-update).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://cosmo-cats.market/errors/insufficient-stock
+            title: Not enough items in stock
+            status: 409
+            detail: Product 'aaaaaaaa-0000-0000-0000-000000000004' has only 10 items in stock, 11 requested.
+            instance: /api/v1/orders
+    OrderReferenceNotFound:
+      description: The cosmo cat or one of the products from the request does not exist
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://cosmo-cats.market/errors/order-reference-not-found
+            title: Referenced data not found
+            status: 422
+            detail: Cosmo cat with id 'cccccccc-0000-0000-0000-000000000099' does not exist.
+            instance: /api/v1/orders
+    Unauthorized:
+      description: |
+        No credentials, or they are not valid: the token is expired, signed by an unknown key,
+        issued for another service, or the API key is unknown. For a bad token the reason is
+        in the `WWW-Authenticate` header (RFC 6750).
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+          example: Bearer error="invalid_token", error_description="Jwt expired at 2026-11-14T10:00:00Z"
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://cosmo-cats.market/errors/unauthorized
+            title: Authentication required
+            status: 401
+            detail: A valid bearer token or API key is required.
+            instance: /api/v1/products
+    Forbidden:
+      description: The caller is known but its role, or the owner of the data, does not allow the action.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://cosmo-cats.market/errors/forbidden
+            title: Access denied
+            status: 403
+            detail: You do not have permission to perform this action.
+            instance: /api/v1/products
+    AuthenticationUnavailable:
+      description: |
+        The token could not be checked because the keys of the identity provider are unavailable.
+        The token itself may be valid, the request can be repeated later.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://cosmo-cats.market/errors/authentication-unavailable
+            title: Authentication unavailable
+            status: 503
+            detail: Access tokens cannot be checked right now. Please try again later.
+            instance: /api/v1/products
+    InternalError:
+      description: Unexpected server error. Internal details are never exposed.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://cosmo-cats.market/errors/internal-error
+            title: Internal server error
+            status: 500
+            detail: Something went wrong on our side. Please try again later.
+            instance: /api/v1/products

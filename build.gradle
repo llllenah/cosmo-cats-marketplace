@@ -2,6 +2,7 @@ plugins {
     id 'java'
     id 'org.springframework.boot' version '3.3.4'
     id 'io.spring.dependency-management' version '1.1.6'
+    id 'org.barfuin.gradle.jacocolog' version '3.1.0'
 }
 
 group = 'com.cosmocats'
@@ -12,10 +13,53 @@ java {
     targetCompatibility = JavaVersion.VERSION_17
 }
 
+ext {
+    // Minimal line coverage for every source file, checked by jacocoTestCoverageVerification
+    minimumCoveragePerFile = 0.8
+    // Only the main() launcher is excluded, configuration classes are covered by *IT tests
+    filesExcludedFromCoverage = [
+            "**/*MarketplaceApplication.*"
+    ]
+}
+
 repositories {
     mavenCentral()
 }
 
+apply from: "${rootProject.projectDir}/gradle/test.gradle"
+apply from: "${rootProject.projectDir}/gradle/jacoco.gradle"
+
 dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
+    implementation 'org.springframework.boot:spring-boot-starter-aop'
+    implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+    implementation 'org.springframework.boot:spring-boot-starter-security'
+    implementation 'org.springframework.boot:spring-boot-starter-oauth2-resource-server'
+    implementation 'org.springframework.boot:spring-boot-starter-oauth2-client'
+    implementation 'org.liquibase:liquibase-core'
+    runtimeOnly 'org.postgresql:postgresql'
+    implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:2.6.0'
+
+    compileOnly 'org.projectlombok:lombok'
+    annotationProcessor 'org.projectlombok:lombok'
+
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testImplementation 'org.springframework.security:spring-security-test'
+    testImplementation 'org.wiremock:wiremock-standalone:3.9.2'
+    testImplementation 'org.springframework.boot:spring-boot-testcontainers'
+    testImplementation 'org.testcontainers:junit-jupiter'
+    testImplementation 'org.testcontainers:postgresql'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+// Prints an access token signed with the local development key (scripts/security), for manual requests:
+//   ./gradlew -q devToken -Proles=ADMIN
+//   ./gradlew -q devToken -Proles=COSMO_CAT -Pemail=luna@moon.space
+tasks.register('devToken', JavaExec) {
+    group = 'application'
+    description = 'Prints a JWT for the local identity provider stub (WireMock)'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.cosmocats.marketplace.security.DevTokens'
+    args project.findProperty('roles') ?: 'COSMO_CAT', project.findProperty('email') ?: 'luna@moon.space'
 }
