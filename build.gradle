@@ -8,6 +8,10 @@ plugins {
 group = 'com.cosmocats'
 version = '0.0.1-SNAPSHOT'
 
+// Docker Engine 29 on the current GitHub runners rejects the old Docker API version that
+// Testcontainers 1.19 (the version from Spring Boot 3.3) asks for. 1.21.4 works with it.
+ext['testcontainers.version'] = '1.21.4'
+
 java {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17
